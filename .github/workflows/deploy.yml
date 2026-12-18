@@ -154,6 +154,9 @@ jobs:
               echo "${DOCKERHUB_TOKEN}" | docker login -u "${DOCKERHUB_USERNAME}" --password-stdin >/dev/null 2>&1 || true
             fi
 
+            # Prevent workflow env defaults (e.g. POSTGRES_PASSWORD=postgres) from overriding ~/agentic/.env
+            unset POSTGRES_PASSWORD BETTER_AUTH_SECRET LIVEKIT_API_SECRET GEMINI_API_KEY OPENAI_API_KEY DOCKERHUB_TOKEN
+
             ln -sf ../.env infra/.env
             docker compose --env-file .env -f infra/docker-compose.single.yml pull
             docker compose --env-file .env -f infra/docker-compose.single.yml up -d postgres redis
