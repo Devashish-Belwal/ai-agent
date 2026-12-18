@@ -1,0 +1,18 @@
+agentic.dabelwal.online {
+    encode gzip zstd
+    reverse_proxy 127.0.0.1:3000
+}
+
+api.dabelwal.online {
+    encode gzip zstd
+
+    # Support SSE streaming with immediate flushing
+    reverse_proxy 127.0.0.1:4000 {
+        flush_interval -1
+    }
+}
+
+livekit.dabelwal.online {
+    encode gzip zstd
+    reverse_proxy 127.0.0.1:7880
+}

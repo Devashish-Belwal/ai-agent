@@ -1,0 +1,112 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: agentic_caddy
+    restart: always
+    network_mode: host
+    volumes:
+      - ./caddy/Caddyfile.single:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - api
+      - livekit
+
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: agentic_postgres
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-agentic}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-agentic}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: agentic_redis
+    restart: always
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    image: ${DOCKERHUB_USERNAME:-devashishbelwal}/agentic-api:latest
+    container_name: agentic_api_backend
+    restart: always
+    environment:
+      - NODE_ENV=production
+      - PORT=4000
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-agentic}
+      - REDIS_URL=redis://redis:6379
+      - BETTER_AUTH_SECRET=${BETTER_AUTH_SECRET}
+      - BETTER_AUTH_URL=https://api.dabelwal.online
+      - WEB_ORIGIN=https://agentic.dabelwal.online
+      - LIVEKIT_URL=wss://livekit.dabelwal.online
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret_must_be_at_least_32_characters_long}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - VAULT_MASTER_KEY=${VAULT_MASTER_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4000:4000"
+
+  web:
+    image: ${DOCKERHUB_USERNAME:-devashishbelwal}/agentic-web:latest
+    container_name: agentic_web_app
+    restart: always
+    environment:
+      - NEXT_PUBLIC_API_URL=https://api.dabelwal.online
+      - NEXT_PUBLIC_LIVEKIT_URL=wss://livekit.dabelwal.online
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  livekit:
+    image: livekit/livekit-server:v1.13.10
+    container_name: agentic_livekit_server
+    restart: always
+    network_mode: host
+    command: --config /etc/livekit.yaml
+    environment:
+      - "LIVEKIT_KEYS=${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_API_SECRET:-secret_must_be_at_least_32_characters_long}"
+    volumes:
+      - ./livekit/livekit.yaml:/etc/livekit.yaml
+
+  voice-agent:
+    image: ${DOCKERHUB_USERNAME:-devashishbelwal}/agentic-voice-agent:latest
+    container_name: agentic_voice_worker
+    restart: always
+    network_mode: host
+    environment:
+      - LIVEKIT_URL=ws://127.0.0.1:7880
+      - LIVEKIT_API_KEY=${LIVEKIT_API_KEY:-devkey}
+      - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret_must_be_at_least_32_characters_long}
+      - API_URL=http://127.0.0.1:4000
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_REALTIME_MODEL=${OPENAI_REALTIME_MODEL:-gpt-realtime-mini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+    depends_on:
+      - livekit
+      - api
+
+volumes:
+  caddy_data:
+  caddy_config:
+  pgdata:
+  redisdata:

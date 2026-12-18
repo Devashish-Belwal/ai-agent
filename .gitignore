@@ -38,3 +38,6 @@ Thumbs.db
 *.njsproj
 *.sln
 .codelens/
+
+# EC2 SSH private key
+/agentic-intelligence-sydney.pem

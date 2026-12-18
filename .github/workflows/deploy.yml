@@ -1,4 +1,4 @@
-name: CI/CD Multi-Instance Deployment
+name: CI/CD Single-EC2 Deployment
 
 on:
   push:
@@ -77,68 +77,15 @@ jobs:
           push: true
           tags: ${{ secrets.DOCKERHUB_USERNAME }}/agentic-voice-agent:latest
 
-  deploy-frontend:
-    name: Deploy Frontend (Instance 1)
+  deploy:
+    name: Deploy Single EC2 Stack
     needs: build-and-push
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Sync Infra configurations to EC2 Frontend
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.EC2_FRONTEND_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: ${{ secrets.EC2_PORT || 22 }}
-          source: "infra/"
-          target: "~/agentic"
-
-      - name: Deploy to EC2 Frontend
-        uses: appleboy/ssh-action@v1.2.0
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-        with:
-          host: ${{ secrets.EC2_FRONTEND_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: ${{ secrets.EC2_PORT || 22 }}
-          envs: DOCKERHUB_USERNAME
-          script: |
-            set -e
-            mkdir -p ~/agentic/infra/caddy
-            cd ~/agentic
-            
-            if [ -f infra/.env ] && [ ! -f .env ]; then
-              cp infra/.env .env
-            fi
-
-            if [ ! -f .env ]; then
-              echo "Notice: Creating ~/agentic/.env from deployment variables..."
-              {
-                echo "DOCKERHUB_USERNAME=${DOCKERHUB_USERNAME}"
-                echo "NEXT_PUBLIC_API_URL=https://api.dabelwal.online"
-                echo "NEXT_PUBLIC_LIVEKIT_URL=wss://livekit.dabelwal.online"
-              } > .env
-            fi
-
-            export DOCKERHUB_USERNAME="${DOCKERHUB_USERNAME}"
-
-            docker compose -f infra/docker-compose.web.yml pull
-            docker compose -f infra/docker-compose.web.yml up -d --remove-orphans
-            docker image prune -f
-            echo "Instance 1 (Frontend) deployed successfully!"
-
-  deploy-backend:
-    name: Deploy Backend & DB (Instance 2)
-    needs: build-and-push
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Sync Infra configurations to EC2 Backend
+      - name: Sync Infra configurations to EC2
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.EC2_BACKEND_HOST }}
@@ -148,10 +95,11 @@ jobs:
           source: "infra/"
           target: "~/agentic"
 
-      - name: Deploy to EC2 Backend & DB
+      - name: Deploy All Services to Single EC2
         uses: appleboy/ssh-action@v1.2.0
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
           LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -162,17 +110,16 @@ jobs:
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           port: ${{ secrets.EC2_PORT || 22 }}
-          envs: DOCKERHUB_USERNAME,BETTER_AUTH_SECRET,LIVEKIT_API_SECRET,OPENAI_API_KEY,GEMINI_API_KEY,POSTGRES_PASSWORD
+          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,BETTER_AUTH_SECRET,LIVEKIT_API_SECRET,OPENAI_API_KEY,GEMINI_API_KEY,POSTGRES_PASSWORD
           script: |
             set -e
-            mkdir -p ~/agentic/infra/caddy
+            mkdir -p ~/agentic/infra/caddy ~/agentic/infra/livekit
             cd ~/agentic
-            
+
             if [ -f infra/.env ] && [ ! -f .env ]; then
               cp infra/.env .env
             fi
 
-            # If no .env exists on host, bootstrap it from deployment secrets
             if [ ! -f .env ]; then
               echo "Notice: Creating ~/agentic/.env from deployment secrets..."
               {
@@ -189,87 +136,36 @@ jobs:
                 echo "LIVEKIT_URL=wss://livekit.dabelwal.online"
                 echo "LIVEKIT_API_KEY=devkey"
                 echo "LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret_must_be_at_least_32_characters_long}"
+                echo "API_URL=http://127.0.0.1:4000"
                 echo "GEMINI_API_KEY=${GEMINI_API_KEY}"
                 echo "OPENAI_API_KEY=${OPENAI_API_KEY}"
+                echo "OPENAI_REALTIME_MODEL=gpt-realtime-mini"
+                echo "NEXT_PUBLIC_API_URL=https://api.dabelwal.online"
+                echo "NEXT_PUBLIC_LIVEKIT_URL=wss://livekit.dabelwal.online"
               } > .env
+            elif grep -q '^DOCKERHUB_USERNAME=' .env; then
+              sed -i "s|^DOCKERHUB_USERNAME=.*|DOCKERHUB_USERNAME=${DOCKERHUB_USERNAME}|" .env
+            else
+              echo "DOCKERHUB_USERNAME=${DOCKERHUB_USERNAME}" >> .env
             fi
 
             export DOCKERHUB_USERNAME="${DOCKERHUB_USERNAME}"
+            if [ -n "${DOCKERHUB_TOKEN}" ]; then
+              echo "${DOCKERHUB_TOKEN}" | docker login -u "${DOCKERHUB_USERNAME}" --password-stdin >/dev/null 2>&1 || true
+            fi
 
-            docker compose -f infra/docker-compose.api.yml pull
-            docker compose -f infra/docker-compose.api.yml up -d postgres redis
-            
-            # Wait for postgres to be ready before running migration
+            ln -sf ../.env infra/.env
+            docker compose --env-file .env -f infra/docker-compose.single.yml pull
+            docker compose --env-file .env -f infra/docker-compose.single.yml up -d postgres redis
+
             for i in $(seq 1 30); do
-              if docker compose -f infra/docker-compose.api.yml exec -T postgres pg_isready -U postgres >/dev/null 2>&1; then
+              if docker compose --env-file .env -f infra/docker-compose.single.yml exec -T postgres pg_isready -U postgres >/dev/null 2>&1; then
                 break
               fi
               sleep 1
             done
 
-            docker compose -f infra/docker-compose.api.yml run --rm api bun run db:push
-            docker compose -f infra/docker-compose.api.yml up -d --remove-orphans
+            docker compose --env-file .env -f infra/docker-compose.single.yml run --rm -T api bun run db:push
+            docker compose --env-file .env -f infra/docker-compose.single.yml up -d --force-recreate --remove-orphans
             docker image prune -f
-            echo "Instance 2 (Backend & DB) deployed successfully!"
-
-  deploy-voice:
-    name: Deploy LiveKit & Voice Agent (Instance 3)
-    needs: build-and-push
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Sync Infra configurations to EC2 Voice
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.EC2_VOICE_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: ${{ secrets.EC2_PORT || 22 }}
-          source: "infra/"
-          target: "~/agentic"
-
-      - name: Deploy to EC2 LiveKit & Voice
-        uses: appleboy/ssh-action@v1.2.0
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        with:
-          host: ${{ secrets.EC2_VOICE_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          port: ${{ secrets.EC2_PORT || 22 }}
-          envs: DOCKERHUB_USERNAME,LIVEKIT_API_SECRET,OPENAI_API_KEY,GEMINI_API_KEY
-          script: |
-            set -e
-            mkdir -p ~/agentic/infra/caddy ~/agentic/infra/livekit
-            cd ~/agentic
-            
-            if [ -f infra/.env ] && [ ! -f .env ]; then
-              cp infra/.env .env
-            fi
-
-            # If no .env exists on host, bootstrap it from GitHub Secrets
-            if [ ! -f .env ]; then
-              echo "Notice: Creating ~/agentic/.env from deployment secrets..."
-              {
-                echo "DOCKERHUB_USERNAME=${DOCKERHUB_USERNAME}"
-                echo "LIVEKIT_URL=ws://127.0.0.1:7880"
-                echo "LIVEKIT_API_KEY=devkey"
-                echo "LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET:-secret_must_be_at_least_32_characters_long}"
-                echo "API_URL=https://api.dabelwal.online"
-                echo "OPENAI_API_KEY=${OPENAI_API_KEY}"
-                echo "OPENAI_REALTIME_MODEL=gpt-realtime-mini"
-                echo "GEMINI_API_KEY=${GEMINI_API_KEY}"
-              } > .env
-            fi
-
-            export DOCKERHUB_USERNAME="${DOCKERHUB_USERNAME}"
-
-            docker compose -f infra/docker-compose.voice.yml pull
-            docker compose -f infra/docker-compose.voice.yml up -d --force-recreate --remove-orphans
-            docker image prune -f
-            echo "Instance 3 (LiveKit & Voice) deployed successfully!"
+            echo "Single EC2 stack deployed successfully!"
